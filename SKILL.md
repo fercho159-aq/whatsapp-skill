@@ -1,6 +1,6 @@
 ---
 name: whatsapp
-description: Lee un chat o grupo de WhatsApp del usuario (app WhatsAppGo en este Mac) y entiende el contexto de la conversación. Usar cuando el usuario pida entrar, leer, revisar o resumir un grupo o chat de WhatsApp, saber qué pidió o qué quedó pendiente con un cliente, preparar una respuesta, o enviarle texto, fotos, videos o documentos. Cada envío lo aprueba el usuario en una ventana.
+description: Lee un chat o grupo de WhatsApp del usuario (app WhatsAppGo en este Mac) y entiende el contexto de la conversación. Usar cuando el usuario pida entrar, leer, revisar o resumir un grupo o chat de WhatsApp, saber qué pidió o qué quedó pendiente con un cliente, preparar una respuesta, o enviarle texto, fotos, videos o documentos, también a un número con el que aún no hay chat. Cada envío lo aprueba el usuario en una ventana.
 ---
 
 # WhatsApp
@@ -51,13 +51,17 @@ python3 $E "Ferretería López" --archivo ~/Desktop/plano.pdf --archivo ~/Deskto
 python3 $E "Ferretería López" --archivo ~/Desktop/avance.mp4 --texto <<'FIN'
 Avance de hoy
 FIN
+python3 $E "+52 55 1234 5678" --cuenta default --texto <<'FIN'   # número sin chat previo
+Buenas tardes, le escribo por la cotización.
+FIN
 ```
 
+- **Número nuevo:** va con `+` y clave de país. Si el usuario no la dio y no es evidente, pregúntala. Si hay varias cuentas, pregunta desde cuál enviar. El script comprueba que el número tenga WhatsApp y la ventana muestra el número y el nombre, si se conoce. Si el usuario cancela, puede quedar un chat vacío en WhatsAppGo; a la otra persona no le llega nada.
 - El texto entra siempre por `<<'FIN'`, con comillas simples: sin ellas la terminal borra importes como `$4,500`.
 - Con archivos, el texto va como pie del primero. `--documento` los manda sin comprimir ni vista previa.
 - Ejecútalo con un límite de 10 minutos (`timeout: 600000`) y avisa antes al usuario de que se abrirá la ventana.
 - Muestra antes el texto en el chat si lo redactaste tú. No inventes precios, plazos ni compromisos: pregunta lo que falte.
-- Un destinatario por envío. No hagas envíos masivos: WhatsApp puede bloquear la cuenta.
+- Un destinatario por envío. No hagas envíos masivos ni recorras listas de números: WhatsApp puede bloquear la cuenta, sobre todo al escribir a desconocidos.
 - Si pide convertir una foto o un video, convierte una copia en la carpeta temporal: `sips -s format jpeg foto.heic --out foto.jpg`, o `ffmpeg -i v.mov -c:v libx264 -pix_fmt yuv420p -c:a aac -movflags +faststart v.mp4`.
 - Si el usuario cancela, pregunta qué cambiar; no lo vuelvas a abrir igual. Si falla, no repitas sin revisar antes el chat con `leer.py`.
 - Di «enviado» solo si el script responde `ENVIADO`.

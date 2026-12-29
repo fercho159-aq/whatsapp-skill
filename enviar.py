@@ -4,6 +4,7 @@ import argparse
 import base64
 import json
 import mimetypes
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -51,8 +52,33 @@ def preparar(ruta, documento):
     return params
 
 
+def numero(texto):
+    """+ y dígitos si es un teléfono con clave de país; None si es el nombre o identificador de un chat."""
+    if not re.fullmatch(r"\+?[\d\s().-]+", texto.strip()):
+        return None
+    digitos = re.sub(r"\D", "", texto)
+    if not 7 <= len(digitos) <= 15:
+        return None
+    if not texto.strip().startswith("+"):
+        sys.exit(f"Escribe {digitos} con + y clave de país, por ejemplo +52 y 10 dígitos para México.")
+    return f"+{digitos}"
+
+
+def chat_de_numero(telefono, cuenta):
+    """El chat de ese número, exista o no. WhatsAppGo lo crea vacío en este Mac; a la persona no le llega nada."""
+    if not cuenta:
+        if len(leer.cuentas()) > 1:
+            sys.exit(f"Hay varias cuentas. Pregunta desde cuál enviar y repite con --cuenta: {', '.join(leer.cuentas())}")
+        cuenta = "default"
+    r = llamar(cuenta, "contact.resolve", {"phone": telefono})
+    if r.returncode:
+        sys.exit(f"No pude abrir un chat con {telefono}. No se envió nada. {(r.stderr or r.stdout).strip()}")
+    return {**json.loads(r.stdout), "cuenta": cuenta, "telefono": telefono}
+
+
 def aprobado(chat, texto, archivos):
-    lineas = [f"Para: {chat['title']}", f"({'grupo' if chat['is_group'] else 'chat directo'}, cuenta {chat['cuenta']}, {chat['jid']})"]
+    lineas = [f"Para: {chat['title']}", *([f"Número: {chat['telefono']}"] if "telefono" in chat else []),
+              f"({'grupo' if chat['is_group'] else 'chat directo'}, cuenta {chat['cuenta']}, {chat['jid']})"]
     for a in archivos:
         lineas.append(f"\nArchivo{' como documento' if a['document'] else ''}: {a['path']} ({Path(a['path']).stat().st_size / 1e6:.1f} MB)")
     if texto:
@@ -66,15 +92,19 @@ def aprobado(chat, texto, archivos):
         subprocess.run(["open", "-R", *rutas])
 
 
+def llamar(cuenta, metodo, params):
+    return subprocess.run([leer.CTL, "--profile", cuenta, "--timeout", "8m", "call", metodo, "-"],
+                          input=json.dumps(params), capture_output=True, text=True)
+
+
 def enviar(chat, metodo, params):
-    r = subprocess.run([leer.CTL, "--profile", chat["cuenta"], "--timeout", "8m", "call", metodo, "-"],
-                       input=json.dumps({"chat_jid": chat["jid"], **params}), capture_output=True, text=True)
+    r = llamar(chat["cuenta"], metodo, {"chat_jid": chat["jid"], **params})
     return None if r.returncode == 0 else (r.stderr or r.stdout).strip()
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("nombre")
+    p.add_argument("nombre", help="nombre del chat, o teléfono con + y clave de país")
     p.add_argument("--cuenta", choices=leer.cuentas())
     p.add_argument("--texto", action="store_true", help="lee el texto de la entrada estándar")
     p.add_argument("--archivo", action="append", default=[])
@@ -86,7 +116,10 @@ def main():
     if len(texto) > 1500 or texto.count("\n") > 25 or len(a.archivo) > 5:
         sys.exit("Demasiado para revisarlo en una ventana (máximo 1500 letras, 25 líneas y 5 archivos). Divídelo.")
 
-    hallados = leer.encontrar(a.nombre, [a.cuenta] if a.cuenta else leer.cuentas())
+    if telefono := numero(a.nombre):
+        hallados = [chat_de_numero(telefono, a.cuenta)]
+    else:
+        hallados = leer.encontrar(a.nombre, [a.cuenta] if a.cuenta else leer.cuentas())
     if len(hallados) != 1:
         print("Ningún chat coincide." if not hallados else "Hay varios posibles. Pregunta cuál y repite con su identificador y --cuenta:")
         leer.mostrar_chats(hallados)
