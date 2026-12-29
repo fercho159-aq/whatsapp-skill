@@ -54,5 +54,53 @@ class NumeroNuevo(TestCase):
         self.assertEqual(self.correr("Enviar", existe=False)[1], [])
 
 
+ANA = {"jid": "111@lid", "name": "Ana López", "phone": "+525511111111", "is_admin": False}
+ANA_R = {"jid": "222@lid", "name": "Ana Ruiz", "phone": "", "is_admin": False}
+LUIS = {"jid": "333@lid", "name": "Luis", "phone": "+525533333333", "is_admin": True}
+
+
+class Etiquetas(TestCase):
+    def etiquetar(self, texto, *quien):
+        with patch.object(sys, "stdout", io.StringIO()):
+            return enviar.etiquetar(texto, quien, [ANA, ANA_R, LUIS])
+
+    def test_cambia_nombres_por_identificadores(self):
+        viaja, visible, quien = self.etiquetar("@ana lópez y @Luis: ana@luis.mx, @Luisa", "ana lópez", "Luis")
+        self.assertEqual(viaja, "@111 y @333: ana@luis.mx, @Luisa")
+        self.assertEqual(visible, "@Ana López y @Luis: ana@luis.mx, @Luisa")
+        self.assertEqual(quien, [ANA, LUIS])
+        self.assertEqual(self.etiquetar("@Ruiz @Ana López", "Ruiz", "Ana López")[0], "@222 @111")
+        self.assertEqual(self.etiquetar("@+525533333333 @222", "+525533333333", "222")[0], "@333 @222")
+
+    def test_no_adivina(self):
+        for texto, quien in (("@Ana hola", "Ana"), ("@Pedro hola", "Pedro"), ("Luis hola", "Luis"), ("@Lu hola", "Lu")):
+            with self.assertRaises(SystemExit):
+                self.etiquetar(texto, quien)
+
+    def test_con_archivo_el_texto_va_aparte(self):
+        metodos, ventana = [], []
+
+        def llamar(cuenta, metodo, params):
+            metodos.append((metodo, params))
+            return CompletedProcess([], 0, "{}", "")
+
+        def osascript(orden, **kw):
+            ventana.append(orden[2])
+            return CompletedProcess(orden, 0, "Enviar\n", "")
+
+        chat = {"jid": "9@g.us", "title": "Obra", "is_group": True, "cuenta": "default"}
+        with patch.object(enviar, "llamar", llamar), patch.object(enviar.subprocess, "run", osascript), \
+                patch.object(enviar.leer, "cuentas", lambda: ["default"]), patch.object(enviar.leer, "encontrar", lambda *_: [chat]), \
+                patch.object(enviar.leer, "miembros", lambda _: [ANA, LUIS]), patch.object(sys, "stdout", io.StringIO()), \
+                patch.object(sys, "argv", ["enviar.py", "Obra", "--mencionar", "Ana", "--texto", "--archivo", __file__]), \
+                patch.object(sys, "stdin", io.StringIO("@Ana listo")):
+            enviar.main()
+        self.assertEqual([m for m, _ in metodos], ["message.send_media", "message.send"])
+        self.assertEqual(metodos[0][1]["caption"], "")
+        self.assertEqual(metodos[1][1], {"chat_jid": "9@g.us", "text": "@111 listo", "mentions": [{"jid": "111@lid", "name": "Ana López"}]})
+        self.assertIn("Etiqueta a: Ana López (+525511111111)", ventana[0])
+        self.assertIn("@Ana López listo", ventana[0])
+
+
 if __name__ == "__main__":
     main()

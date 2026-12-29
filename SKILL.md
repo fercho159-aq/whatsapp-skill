@@ -1,6 +1,6 @@
 ---
 name: whatsapp
-description: Lee un chat o grupo de WhatsApp del usuario (app WhatsAppGo en este Mac) y entiende el contexto de la conversación. Usar cuando el usuario pida entrar, leer, revisar o resumir un grupo o chat de WhatsApp, saber qué pidió o qué quedó pendiente con un cliente, preparar una respuesta, o enviarle texto, fotos, videos o documentos, también a un número con el que aún no hay chat. Cada envío lo aprueba el usuario en una ventana.
+description: Lee un chat o grupo de WhatsApp del usuario (app WhatsAppGo en este Mac) y entiende el contexto de la conversación. Usar cuando el usuario pida entrar, leer, revisar o resumir un grupo o chat de WhatsApp, saber qué pidió o qué quedó pendiente con un cliente, preparar una respuesta, o enviarle texto, fotos, videos o documentos, también a un número con el que aún no hay chat o etiquetando a personas de un grupo. Cada envío lo aprueba el usuario en una ventana.
 ---
 
 # WhatsApp
@@ -54,8 +54,13 @@ FIN
 python3 $E "+52 55 1234 5678" --cuenta default --texto <<'FIN'   # número sin chat previo
 Buenas tardes, le escribo por la cotización.
 FIN
+python3 $L miembros "Obra Centro"                                 # quién está en un grupo
+python3 $E "Obra Centro" --mencionar "Ana" --mencionar "Luis Pérez" --texto <<'FIN'
+@Ana ya quedó el plano. @Luis Pérez, ¿lo revisas?
+FIN
 ```
 
+- **Etiquetar en grupos:** un `--mencionar` por persona, y en el texto `@` seguido de lo mismo, letra por letra. Un `@Ana` sin `--mencionar` es texto normal y no avisa a nadie. Vale el nombre, el teléfono o el identificador que da `miembros`. Si varios coinciden, pregunta cuál. Con archivos, el texto sale en un mensaje aparte. Etiqueta solo a quien pidió el usuario: a cada uno le llega un aviso.
 - **Número nuevo:** va con `+` y clave de país. Si el usuario no la dio y no es evidente, pregúntala. Si hay varias cuentas, pregunta desde cuál enviar. El script comprueba que el número tenga WhatsApp y la ventana muestra el número y el nombre, si se conoce. Si el usuario cancela, puede quedar un chat vacío en WhatsAppGo; a la otra persona no le llega nada.
 - El texto entra siempre por `<<'FIN'`, con comillas simples: sin ellas la terminal borra importes como `$4,500`.
 - Con archivos, el texto va como pie del primero. `--documento` los manda sin comprimir ni vista previa.

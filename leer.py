@@ -14,7 +14,7 @@ CTL = "/Applications/whatsappgo.app/Contents/MacOS/whatsappctl"
 PERFILES = Path.home() / "Library/Application Support/whatsappgo/profiles"
 MODELOS = Path.home() / ".cache/whisper"
 # message.download solo guarda el archivo en este Mac: no lo marca como visto ni escuchado.
-LECTURA = {"chats.list", "messages.list", "messages.search", "message.download"}
+LECTURA = {"chats.list", "messages.list", "messages.search", "message.download", "group.info"}
 TIPOS = {"image": "imagen", "video": "video", "audio": "nota de voz o audio", "document": "documento",
          "sticker": "sticker", "location": "ubicación", "contact": "contacto", "poll": "encuesta",
          "view_once": "mensaje para ver una vez"}
@@ -57,6 +57,18 @@ def encontrar(texto, elegidas, parecidos=False):
     buscado = normal(texto)
     exactos = [c for c in chats if texto == c["jid"] or normal(c["title"]) == buscado]
     return (not parecidos and exactos) or [c for c in chats if all(p in normal(c["title"]) for p in buscado.split())]
+
+
+def miembros(chat):
+    """Los del grupo, sin contar al usuario."""
+    if not chat["is_group"]:
+        sys.exit(f"«{chat['title']}» no es un grupo.")
+    return [m for m in rpc(chat["cuenta"], "group.info", chat_jid=chat["jid"])["participants"] if not m["is_self"]]
+
+
+def mostrar_miembros(lista):
+    for m in lista:
+        print(f"{m['name']}  |  {m.get('phone') or 'teléfono oculto'}  |  {m['jid']}{'  |  admin' if m['is_admin'] else ''}")
 
 
 def fecha(ms, formato="%Y-%m-%d %H:%M"):
@@ -143,7 +155,7 @@ def linea(m):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("accion", choices=["chats", "leer"])
+    p.add_argument("accion", choices=["chats", "leer", "miembros"])
     p.add_argument("nombre", nargs="?", default="")
     p.add_argument("--cuenta", choices=cuentas())
     p.add_argument("--dias", type=int)
@@ -151,7 +163,7 @@ def main():
     p.add_argument("--buscar")
     p.add_argument("--audios", action="store_true", help="transcribe las notas de voz")
     a = p.parse_args()
-    if a.accion == "leer" and not a.nombre.strip():
+    if a.accion != "chats" and not a.nombre.strip():
         p.error("falta el nombre del chat")
 
     hallados = encontrar(a.nombre, [a.cuenta] if a.cuenta else cuentas(), a.accion == "chats")
@@ -165,6 +177,8 @@ def main():
         sys.exit(2)
 
     chat = hallados[0]
+    if a.accion == "miembros":
+        return mostrar_miembros(miembros(chat))
     if a.buscar:
         lista = rpc(chat["cuenta"], "messages.search", chat_jid=chat["jid"], query=a.buscar, limit=200)
         lista.sort(key=lambda m: m["timestamp"])

@@ -76,11 +76,40 @@ def chat_de_numero(telefono, cuenta):
     return {**json.loads(r.stdout), "cuenta": cuenta, "telefono": telefono}
 
 
-def aprobado(chat, texto, archivos):
+def persona(buscado, miembros):
+    """El único miembro con ese nombre, teléfono o identificador. Si hay duda no elige."""
+    nombre, digitos = leer.normal(buscado), re.sub(r"\D", "", buscado)
+    hallados = [m for m in miembros if buscado == m["jid"].split("@")[0]
+                or numero("+" + buscado.lstrip("+")) and digitos == re.sub(r"\D", "", m.get("phone") or "")] \
+        or [m for m in miembros if leer.normal(m["name"]) == nombre] \
+        or [m for m in miembros if set(nombre.split()) <= set(leer.normal(m["name"]).split())]
+    if len(hallados) != 1:
+        print(f"Nadie del grupo coincide con «{buscado}». Miembros:" if not hallados else
+              f"Varios coinciden con «{buscado}». Pregunta cuál y usa su nombre completo, teléfono o identificador sin @…:")
+        leer.mostrar_miembros(hallados or miembros)
+        sys.exit(2)
+    return hallados[0]
+
+
+def etiquetar(texto, buscados, miembros):
+    """El texto que viaja (@identificador), el que se lee (@nombre) y las personas etiquetadas."""
+    personas = {b: persona(b, miembros) for b in buscados}
+    # Los más largos primero: «@Ana López» no es «@Ana».
+    patron = r"(?<![\w@])@(" + "|".join(re.escape(b) for b in sorted(personas, key=len, reverse=True)) + r")(?!\w)"
+    if faltan := set(personas) - set(re.findall(patron, texto)):
+        sys.exit(f"En el texto falta @{' ni @'.join(sorted(faltan))}, escrito igual que en --mencionar.")
+    return (re.sub(patron, lambda m: "@" + personas[m[1]]["jid"].split("@")[0], texto),
+            re.sub(patron, lambda m: "@" + personas[m[1]]["name"], texto),
+            list({p["jid"]: p for p in personas.values()}.values()))
+
+
+def aprobado(chat, texto, archivos, etiquetados=()):
     lineas = [f"Para: {chat['title']}", *([f"Número: {chat['telefono']}"] if "telefono" in chat else []),
               f"({'grupo' if chat['is_group'] else 'chat directo'}, cuenta {chat['cuenta']}, {chat['jid']})"]
     for a in archivos:
         lineas.append(f"\nArchivo{' como documento' if a['document'] else ''}: {a['path']} ({Path(a['path']).stat().st_size / 1e6:.1f} MB)")
+    if etiquetados:
+        lineas.append("\nEtiqueta a: " + ", ".join(f"{m['name']} ({m.get('phone') or 'teléfono oculto'})" for m in etiquetados))
     if texto:
         lineas.append(f"\nTexto:\n{texto}")
     rutas = [a["path"] for a in archivos]
@@ -107,12 +136,16 @@ def main():
     p.add_argument("nombre", help="nombre del chat, o teléfono con + y clave de país")
     p.add_argument("--cuenta", choices=leer.cuentas())
     p.add_argument("--texto", action="store_true", help="lee el texto de la entrada estándar")
+    p.add_argument("--mencionar", action="append", default=[], metavar="QUIEN",
+                   help="etiqueta a alguien del grupo; el texto debe llevar @QUIEN")
     p.add_argument("--archivo", action="append", default=[])
     p.add_argument("--documento", action="store_true", help="envía los archivos sin comprimir ni vista previa")
     a = p.parse_args()
     texto = sys.stdin.read().strip() if a.texto else ""
     if not texto and not a.archivo:
         p.error("falta --texto o --archivo")
+    if a.mencionar and not texto:
+        p.error("--mencionar necesita --texto")
     if len(texto) > 1500 or texto.count("\n") > 25 or len(a.archivo) > 5:
         sys.exit("Demasiado para revisarlo en una ventana (máximo 1500 letras, 25 líneas y 5 archivos). Divídelo.")
 
@@ -126,12 +159,18 @@ def main():
         sys.exit(2)
     chat = hallados[0]
     archivos = [preparar(r, a.documento) for r in a.archivo]
-    if not aprobado(chat, texto, archivos):
+    visible, etiquetados = texto, []
+    if a.mencionar:
+        texto, visible, etiquetados = etiquetar(texto, a.mencionar, leer.miembros(chat))
+    if not aprobado(chat, visible, archivos, etiquetados):
         sys.exit("NO ENVIADO: el usuario no lo aprobó.")
 
-    # El texto va como pie del primer archivo, igual que en WhatsApp.
-    envios = [("message.send_media", {**f, "caption": "" if i else texto}) for i, f in enumerate(archivos)] \
-        or [("message.send", {"text": texto})]
+    # El texto va como pie del primer archivo, igual que en WhatsApp. Un pie no puede etiquetar: entonces va aparte.
+    aparte = etiquetados or not archivos
+    envios = [("message.send_media", {**f, "caption": "" if i or aparte else texto}) for i, f in enumerate(archivos)]
+    if aparte:
+        menciones = [{"jid": m["jid"], "name": m["name"]} for m in etiquetados]
+        envios.append(("message.send", {"text": texto, **({"mentions": menciones} if menciones else {})}))
     for i, (metodo, params) in enumerate(envios):
         if error := enviar(chat, metodo, params):
             sys.exit(f"FALLÓ el mensaje {i + 1} de {len(envios)} (salieron {i} antes). {error}\n"
