@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Envía texto o archivos a un chat de WhatsAppGo, solo si el usuario pulsa «Enviar» en la ventana que se abre."""
+"""Envía texto o archivos a un chat de WhatsAppGo. Sin --confirmado solo muestra qué saldría y a quién."""
 import argparse
 import base64
 import json
@@ -13,9 +13,9 @@ import leer
 
 ESPERA = 180
 VENTANA = """on run argv
-    set botones to {"Cancelar", "Enviar"}
-    if (count of argv) > 2 then set botones to {"Cancelar", "Ver en Finder", "Enviar"}
-    set r to display dialog (item 1 of argv) with title "Claude quiere enviar por WhatsApp" ¬
+    set botones to {"Cancelar", item 3 of argv}
+    if (count of argv) > 3 then set botones to {"Cancelar", "Ver en Finder", item 3 of argv}
+    set r to display dialog (item 1 of argv) with title "Claude pide permiso para usar WhatsApp" ¬
         buttons botones default button "Cancelar" giving up after (item 2 of argv as integer)
     if gave up of r then return "sin respuesta"
     return button returned of r
@@ -103,7 +103,17 @@ def etiquetar(texto, buscados, miembros):
             list({p["jid"]: p for p in personas.values()}.values()))
 
 
-def aprobado(chat, texto, archivos, etiquetados=()):
+def ventana(mensaje, boton, rutas=()):
+    """True solo si el usuario pulsa ese botón."""
+    while True:
+        r = subprocess.run(["osascript", "-", mensaje, str(ESPERA), boton, *rutas],
+                           input=VENTANA, capture_output=True, text=True)
+        if r.stdout.strip() != "Ver en Finder":
+            return r.returncode == 0 and r.stdout.strip() == boton
+        subprocess.run(["open", "-R", *rutas])
+
+
+def resumen(chat, texto, archivos, etiquetados=()):
     lineas = [f"Para: {chat['title']}", *([f"Número: {chat['telefono']}"] if "telefono" in chat else []),
               f"({'grupo' if chat['is_group'] else 'chat directo'}, cuenta {chat['cuenta']}, {chat['jid']})"]
     for a in archivos:
@@ -112,13 +122,7 @@ def aprobado(chat, texto, archivos, etiquetados=()):
         lineas.append("\nEtiqueta a: " + ", ".join(f"{m['name']} ({m.get('phone') or 'teléfono oculto'})" for m in etiquetados))
     if texto:
         lineas.append(f"\nTexto:\n{texto}")
-    rutas = [a["path"] for a in archivos]
-    while True:
-        r = subprocess.run(["osascript", "-", "\n".join(lineas), str(ESPERA), *rutas],
-                           input=VENTANA, capture_output=True, text=True)
-        if r.stdout.strip() != "Ver en Finder":
-            return r.returncode == 0 and r.stdout.strip() == "Enviar"
-        subprocess.run(["open", "-R", *rutas])
+    return "\n".join(lineas)
 
 
 def llamar(cuenta, metodo, params):
@@ -140,14 +144,13 @@ def main():
                    help="etiqueta a alguien del grupo; el texto debe llevar @QUIEN")
     p.add_argument("--archivo", action="append", default=[])
     p.add_argument("--documento", action="store_true", help="envía los archivos sin comprimir ni vista previa")
+    p.add_argument("--confirmado", action="store_true", help="envía ya: el usuario confirmó en el chat este texto y destinatario")
     a = p.parse_args()
     texto = sys.stdin.read().strip() if a.texto else ""
     if not texto and not a.archivo:
         p.error("falta --texto o --archivo")
     if a.mencionar and not texto:
         p.error("--mencionar necesita --texto")
-    if len(texto) > 1500 or texto.count("\n") > 25 or len(a.archivo) > 5:
-        sys.exit("Demasiado para revisarlo en una ventana (máximo 1500 letras, 25 líneas y 5 archivos). Divídelo.")
 
     if telefono := numero(a.nombre):
         hallados = [chat_de_numero(telefono, a.cuenta)]
@@ -162,8 +165,9 @@ def main():
     visible, etiquetados = texto, []
     if a.mencionar:
         texto, visible, etiquetados = etiquetar(texto, a.mencionar, leer.miembros(chat))
-    if not aprobado(chat, visible, archivos, etiquetados):
-        sys.exit("NO ENVIADO: el usuario no lo aprobó.")
+    if not a.confirmado:
+        print(resumen(chat, visible, archivos, etiquetados))
+        sys.exit("NO ENVIADO: falta que el usuario lo confirme en el chat. Después, repite igual con --confirmado.")
 
     # El texto va como pie del primer archivo, igual que en WhatsApp. Un pie no puede etiquetar: entonces va aparte.
     aparte = etiquetados or not archivos

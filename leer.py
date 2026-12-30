@@ -56,7 +56,21 @@ def encontrar(texto, elegidas, parecidos=False):
     chats = {(c["cuenta"], c["jid"]): c for cuenta in elegidas for c in todos_los_chats(cuenta)}.values()
     buscado = normal(texto)
     exactos = [c for c in chats if texto == c["jid"] or normal(c["title"]) == buscado]
-    return (not parecidos and exactos) or [c for c in chats if all(p in normal(c["title"]) for p in buscado.split())]
+    hallados = (not parecidos and exactos) or [c for c in chats if all(p in normal(c["title"]) for p in buscado.split())]
+    return hallados or (grupos_vacios(texto, elegidas) if texto.endswith("@g.us") else [])
+
+
+def grupos_vacios(jid, elegidas):
+    """chats.list omite los grupos sin mensajes, como los recién creados: se buscan por identificador."""
+    hallados = []
+    for cuenta in elegidas:
+        try:
+            info = rpc(cuenta, "group.info", chat_jid=jid)
+        except SystemExit:
+            continue
+        if info["is_member"]:
+            hallados.append({"jid": jid, "title": info["name"], "is_group": True, "cuenta": cuenta})
+    return hallados
 
 
 def miembros(chat):

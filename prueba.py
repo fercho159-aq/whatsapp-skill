@@ -7,6 +7,7 @@ from subprocess import CompletedProcess
 from unittest import TestCase, main
 from unittest.mock import patch
 
+import crear_grupo
 import enviar
 
 
@@ -18,40 +19,39 @@ class NumeroNuevo(TestCase):
         with self.assertRaises(SystemExit):
             enviar.numero("55 1234 5678")
 
-    def correr(self, pulsa, cuentas=("default",), existe=True):
-        """Devuelve los métodos llamados, lo que mostró la ventana y cómo terminó."""
-        metodos, ventana = [], []
+    def correr(self, *extra, cuentas=("default",), existe=True):
+        """Devuelve los métodos llamados, lo impreso y cómo terminó."""
+        metodos, salida = [], io.StringIO()
 
         def run(orden, **kw):
-            if orden[0] == "osascript":
-                ventana.append(orden[2])
-                return CompletedProcess(orden, 0, pulsa + "\n", "")
+            self.assertNotEqual(orden[0], "osascript")
             metodos.append((orden[orden.index("call") + 1], json.loads(kw["input"])))
             return CompletedProcess(orden, 0 if existe else 1, json.dumps({"jid": "1@lid", "title": "Ana", "is_group": False}), "")
 
         with patch.object(enviar.subprocess, "run", run), patch.object(enviar.leer, "cuentas", lambda: list(cuentas)), \
-                patch.object(sys, "argv", ["enviar.py", "+52 55 1234 5678", "--texto"]), \
-                patch.object(sys, "stdin", io.StringIO("Hola")), patch.object(sys, "stdout", io.StringIO()):
+                patch.object(sys, "argv", ["enviar.py", "+52 55 1234 5678", "--texto", *extra]), \
+                patch.object(sys, "stdin", io.StringIO("Hola")), patch.object(sys, "stdout", salida):
             try:
                 enviar.main()
                 fin = None
             except SystemExit as e:
                 fin = str(e)
-        return metodos, ventana, fin
+        return metodos, salida.getvalue(), fin
 
-    def test_envia_solo_si_se_aprueba(self):
+    def test_envia_solo_si_esta_confirmado(self):
         resolver = ("contact.resolve", {"phone": "+525512345678"})
-        metodos, ventana, fin = self.correr("Enviar")
+        metodos, _, fin = self.correr("--confirmado")
         self.assertEqual(metodos, [resolver, ("message.send", {"chat_jid": "1@lid", "text": "Hola"})])
-        self.assertIn("+525512345678", ventana[0])
         self.assertIsNone(fin)
-        metodos, _, fin = self.correr("Cancelar")
+        metodos, salida, fin = self.correr()
+        self.assertIn("+525512345678", salida)
+        self.assertIn("Hola", salida)
         self.assertEqual(metodos, [resolver])
         self.assertIn("NO ENVIADO", fin)
 
-    def test_no_abre_la_ventana_si_falta_algo(self):
-        self.assertEqual(self.correr("Enviar", cuentas=("default", "trabajo"))[:2], ([], []))
-        self.assertEqual(self.correr("Enviar", existe=False)[1], [])
+    def test_no_envia_si_falta_algo(self):
+        self.assertEqual(self.correr("--confirmado", cuentas=("default", "trabajo"))[0], [])
+        self.assertEqual([m for m, _ in self.correr("--confirmado", existe=False)[0]], ["contact.resolve"])
 
 
 ANA = {"jid": "111@lid", "name": "Ana López", "phone": "+525511111111", "is_admin": False}
@@ -78,28 +78,83 @@ class Etiquetas(TestCase):
                 self.etiquetar(texto, quien)
 
     def test_con_archivo_el_texto_va_aparte(self):
-        metodos, ventana = [], []
+        metodos = []
 
         def llamar(cuenta, metodo, params):
             metodos.append((metodo, params))
             return CompletedProcess([], 0, "{}", "")
 
-        def osascript(orden, **kw):
-            ventana.append(orden[2])
-            return CompletedProcess(orden, 0, "Enviar\n", "")
-
         chat = {"jid": "9@g.us", "title": "Obra", "is_group": True, "cuenta": "default"}
-        with patch.object(enviar, "llamar", llamar), patch.object(enviar.subprocess, "run", osascript), \
+        with patch.object(enviar, "llamar", llamar), \
                 patch.object(enviar.leer, "cuentas", lambda: ["default"]), patch.object(enviar.leer, "encontrar", lambda *_: [chat]), \
                 patch.object(enviar.leer, "miembros", lambda _: [ANA, LUIS]), patch.object(sys, "stdout", io.StringIO()), \
-                patch.object(sys, "argv", ["enviar.py", "Obra", "--mencionar", "Ana", "--texto", "--archivo", __file__]), \
+                patch.object(sys, "argv", ["enviar.py", "Obra", "--mencionar", "Ana", "--texto", "--archivo", __file__, "--confirmado"]), \
                 patch.object(sys, "stdin", io.StringIO("@Ana listo")):
             enviar.main()
         self.assertEqual([m for m, _ in metodos], ["message.send_media", "message.send"])
         self.assertEqual(metodos[0][1]["caption"], "")
         self.assertEqual(metodos[1][1], {"chat_jid": "9@g.us", "text": "@111 listo", "mentions": [{"jid": "111@lid", "name": "Ana López"}]})
-        self.assertIn("Etiqueta a: Ana López (+525511111111)", ventana[0])
-        self.assertIn("@Ana López listo", ventana[0])
+        self.assertIn("Etiqueta a: Ana López (+525511111111)", enviar.resumen(chat, "@Ana López listo", [], [ANA]))
+
+
+class GrupoNuevo(TestCase):
+    CHATS = [{"jid": "111@lid", "title": "Ana López", "is_group": False, "cuenta": "default"},
+             {"jid": "222@lid", "title": "Ana Ruiz", "is_group": False, "cuenta": "default"},
+             {"jid": "9@g.us", "title": "Luis y Ana Obra", "is_group": True, "cuenta": "default"}]
+
+    def correr(self, pulsa, *con, cuentas=("default",), dentro=("111@lid", "5@lid")):
+        """Devuelve los métodos llamados, lo que mostró la ventana, lo impreso y cómo terminó."""
+        metodos, ventanas, salida = [], [], io.StringIO()
+
+        def llamar(cuenta, metodo, params):
+            metodos.append((metodo, params))
+            r = {"jid": "5@s.whatsapp.net", "title": "Paco", "is_group": False} if metodo == "contact.resolve" else {"jid": "7@g.us"}
+            return CompletedProcess([], 0, json.dumps(r), "")
+
+        def osascript(orden, **kw):
+            ventanas.append(orden[2])
+            return CompletedProcess(orden, 0, pulsa + "\n", "")
+
+        info = {"participants": [{"jid": j, "aliases": ["5@s.whatsapp.net"] if j == "5@lid" else None} for j in dentro]}
+        with patch.object(enviar, "llamar", llamar), patch.object(enviar.subprocess, "run", osascript), \
+                patch.object(enviar.leer, "cuentas", lambda: list(cuentas)), patch.object(enviar.leer, "rpc", lambda *_, **k: info), \
+                patch.object(enviar.leer, "todos_los_chats", lambda _: self.CHATS), patch.object(sys, "stdout", salida), \
+                patch.object(sys, "argv", ["crear_grupo.py", "Sitio web", *(x for q in con for x in ("--con", q))]):
+            try:
+                crear_grupo.main()
+                fin = None
+            except SystemExit as e:
+                fin = str(e)
+        return metodos, ventanas, salida.getvalue(), fin
+
+    def test_crea_solo_si_se_aprueba(self):
+        metodos, ventanas, salida, fin = self.correr("Crear grupo", "Ana López", "+52 55 1234 5678")
+        self.assertEqual(metodos[-1], ("group.create", {"name": "Sitio web", "participants": ["111@lid", "5@s.whatsapp.net"]}))
+        self.assertIn("Paco (+525512345678)", ventanas[0])
+        self.assertIn("CREADO", salida)
+        self.assertNotIn("NO QUEDARON", salida)
+        self.assertIsNone(fin)
+        metodos, _, _, fin = self.correr("Cancelar", "Ana López")
+        self.assertEqual(metodos, [])
+        self.assertIn("NO CREADO", fin)
+
+    def test_encuentra_un_grupo_sin_mensajes(self):
+        def rpc(cuenta, *_, **k):
+            if cuenta == "trabajo":
+                sys.exit("no es integrante")
+            return {"name": "Sitio web", "is_member": True}
+
+        with patch.object(enviar.leer, "todos_los_chats", lambda _: self.CHATS), patch.object(enviar.leer, "rpc", rpc):
+            self.assertEqual(enviar.leer.encontrar("7@g.us", ["default", "trabajo"]),
+                             [{"jid": "7@g.us", "title": "Sitio web", "is_group": True, "cuenta": "default"}])
+            self.assertEqual(enviar.leer.encontrar("Sitio web", ["default"]), [])
+
+    def test_avisa_quien_no_entro(self):
+        self.assertIn("NO QUEDARON DENTRO: Paco", self.correr("Crear grupo", "Ana López", "+525512345678", dentro=["111@lid"])[2])
+
+    def test_no_abre_la_ventana_si_hay_duda(self):
+        for con, cuentas in (("Ana", ["default"]), ("Luis", ["default"]), ("Ana López", ["default", "trabajo"])):
+            self.assertEqual(self.correr("Crear grupo", con, cuentas=cuentas)[:2], ([], []))
 
 
 if __name__ == "__main__":
