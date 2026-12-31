@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 import crear_grupo
 import enviar
+import listas
 
 
 class NumeroNuevo(TestCase):
@@ -155,6 +156,49 @@ class GrupoNuevo(TestCase):
     def test_no_abre_la_ventana_si_hay_duda(self):
         for con, cuentas in (("Ana", ["default"]), ("Luis", ["default"]), ("Ana López", ["default", "trabajo"])):
             self.assertEqual(self.correr("Crear grupo", con, cuentas=cuentas)[:2], ([], []))
+
+
+class Listas(TestCase):
+    NOMBRES = [("1", "No leídos"), ("8", "Lead"), ("15", "\u200eCliente potencial"), ("16", "Lead")]
+
+    def correr(self, *args, dentro=()):
+        """Devuelve los cambios pedidos, lo impreso y cómo terminó."""
+        actuales, cambios, salida = list(dentro), [], io.StringIO()
+
+        def rpc(cuenta, metodo, **k):
+            return {"labels": [{"id": i, "name": n} for i, n in self.NOMBRES]} if metodo == "labels.list" else {"label_ids": list(actuales)}
+
+        def llamar(cuenta, metodo, params):
+            cambios.append((metodo, params))
+            (actuales.append if params["value"] else actuales.remove)(params["label_id"])
+            return CompletedProcess([], 0, "{}", "")
+
+        chat = {"jid": "1@lid", "title": "Ana", "is_group": False, "cuenta": "default"}
+        with patch.object(enviar, "llamar", llamar), patch.object(enviar.leer, "rpc", rpc), \
+                patch.object(enviar.leer, "cuentas", lambda: ["default"]), patch.object(enviar.leer, "encontrar", lambda *_: [chat]), \
+                patch.object(sys, "stdout", salida), patch.object(sys, "argv", ["listas.py", *args]):
+            try:
+                listas.main()
+                fin = None
+            except SystemExit as e:
+                fin = str(e)
+        return cambios, salida.getvalue(), fin
+
+    def test_cambia_solo_si_esta_confirmado(self):
+        cambios, salida, fin = self.correr("poner", "Ana", "cliente potencial")
+        self.assertEqual(cambios, [])
+        self.assertIn("Cliente potencial", salida)
+        self.assertIn("NO CAMBIADO", fin)
+        for accion, dentro, valor in (("poner", [], True), ("quitar", ["15"], False)):
+            cambios, salida, fin = self.correr(accion, "Ana", "Cliente potencial", "--confirmado", dentro=dentro)
+            self.assertEqual(cambios, [("chat.label", {"chat_jid": "1@lid", "label_id": "15", "value": valor})])
+            self.assertIn("CAMBIADO.", salida)
+            self.assertIsNone(fin)
+
+    def test_no_cambia_si_hay_duda_o_sobra(self):
+        for args, dentro in ((("poner", "Ana", "Lead"), []), (("poner", "Ana", "No existe"), []),
+                             (("poner", "Ana", "No leídos"), []), (("poner", "Ana", "8"), ["8"]), (("quitar", "Ana", "8"), [])):
+            self.assertEqual(self.correr(*args, "--confirmado", dentro=dentro)[0], [])
 
 
 if __name__ == "__main__":

@@ -14,7 +14,9 @@ CTL = "/Applications/whatsappgo.app/Contents/MacOS/whatsappctl"
 PERFILES = Path.home() / "Library/Application Support/whatsappgo/profiles"
 MODELOS = Path.home() / ".cache/whisper"
 # message.download solo guarda el archivo en este Mac: no lo marca como visto ni escuchado.
-LECTURA = {"chats.list", "messages.list", "messages.search", "message.download", "group.info"}
+LECTURA = {"chats.list", "messages.list", "messages.search", "message.download", "group.info", "labels.list", "chat.labels"}
+# Las llena WhatsApp solo: no se puede poner ni quitar un chat a mano.
+AUTOMATICAS = {"no leidos", "favoritos", "grupos", "comunidades", "unread", "favorites", "groups", "communities"}
 TIPOS = {"image": "imagen", "video": "video", "audio": "nota de voz o audio", "document": "documento",
          "sticker": "sticker", "location": "ubicación", "contact": "contacto", "poll": "encuesta",
          "view_once": "mensaje para ver una vez"}
@@ -39,7 +41,8 @@ def cuentas():
 
 def normal(texto):
     plano = unicodedata.normalize("NFKD", texto).casefold()
-    return " ".join("".join(c for c in plano if not unicodedata.combining(c)).split())
+    # WhatsApp antepone marcas invisibles (categoría Cf) a algunos nombres de lista.
+    return " ".join("".join(c for c in plano if not unicodedata.combining(c) and unicodedata.category(c) != "Cf").split())
 
 
 def todos_los_chats(cuenta):
@@ -89,10 +92,37 @@ def fecha(ms, formato="%Y-%m-%d %H:%M"):
     return datetime.fromtimestamp(ms / 1000).strftime(formato) if ms else "sin mensajes"
 
 
+def listas(cuenta):
+    """Las listas de la cuenta: identificador y nombre."""
+    return {e["id"]: "".join(c for c in e["name"] if unicodedata.category(c) != "Cf").strip()
+            for e in rpc(cuenta, "labels.list")["labels"]}
+
+
+def buscar_lista(texto, cuenta):
+    """El identificador de la única lista con ese nombre o identificador. Si hay duda no elige."""
+    todas = listas(cuenta)
+    if texto in todas:
+        return texto
+    hallados = [i for i, nombre in todas.items() if normal(nombre) == normal(texto)]
+    if len(hallados) != 1:
+        print(f"Ninguna lista de la cuenta {cuenta} se llama «{texto}». Listas:" if not hallados else
+              f"Varias listas de la cuenta {cuenta} se llaman «{texto}». Pregunta cuál y usa su identificador:")
+        mostrar_listas({i: todas[i] for i in hallados or todas})
+        sys.exit(2)
+    return hallados[0]
+
+
+def mostrar_listas(todas):
+    for i, nombre in todas.items():
+        print(f"{nombre}  |  identificador {i}{'  |  automática' if normal(nombre) in AUTOMATICAS else ''}")
+
+
 def mostrar_chats(chats):
+    nombres = {cuenta: listas(cuenta) for cuenta in {c["cuenta"] for c in chats if c.get("label_ids")}}
     for c in sorted(chats, key=lambda c: -c.get("last_message_at", 0)):
         print(f"{c['title']}  |  {'grupo' if c['is_group'] else 'directo'}  |  cuenta {c['cuenta']}  |  "
-              f"último {fecha(c.get('last_message_at'))}  |  {c['jid']}")
+              f"último {fecha(c.get('last_message_at'))}  |  {c['jid']}"
+              + (f"  |  listas: {', '.join(nombres[c['cuenta']].get(i, i) for i in c['label_ids'])}" if c.get("label_ids") else ""))
 
 
 def mensajes(chat, maximo, desde):
@@ -169,22 +199,35 @@ def linea(m):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("accion", choices=["chats", "leer", "miembros"])
+    p.add_argument("accion", choices=["chats", "leer", "miembros", "listas"])
     p.add_argument("nombre", nargs="?", default="")
     p.add_argument("--cuenta", choices=cuentas())
+    p.add_argument("--lista", help="con chats: solo los de esa lista")
     p.add_argument("--dias", type=int)
     p.add_argument("--mensajes", type=int)
     p.add_argument("--buscar")
     p.add_argument("--audios", action="store_true", help="transcribe las notas de voz")
     a = p.parse_args()
+    if a.accion == "listas":
+        for cuenta in [a.cuenta] if a.cuenta else cuentas():
+            print(f"# Cuenta {cuenta}")
+            mostrar_listas(listas(cuenta))
+        return
     if a.accion != "chats" and not a.nombre.strip():
         p.error("falta el nombre del chat")
+    if a.lista:
+        if a.accion != "chats":
+            p.error("--lista solo vale con chats")
+        if not a.cuenta and len(cuentas()) > 1:
+            p.error("--lista necesita --cuenta: cada cuenta tiene sus listas")
+        a.cuenta = a.cuenta or "default"
+        etiqueta = buscar_lista(a.lista, a.cuenta)
 
     hallados = encontrar(a.nombre, [a.cuenta] if a.cuenta else cuentas(), a.accion == "chats")
     if not hallados:
         sys.exit(f"Ningún chat coincide con «{a.nombre}».")
     if a.accion == "chats":
-        return mostrar_chats(hallados)
+        return mostrar_chats([c for c in hallados if etiqueta in (c.get("label_ids") or [])] if a.lista else hallados)
     if len(hallados) > 1:
         print("Hay varios posibles. Pregunta cuál y repite con su identificador y --cuenta:")
         mostrar_chats(hallados)
